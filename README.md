@@ -1,5 +1,9 @@
 # Real-Time Data Warehouse (Mesh-Join Pipeline)
 
+[![Java](https://img.shields.io/badge/Java-007396?style=flat&logoColor=white&logo=openjdk)](https://www.java.com/)
+[![JDBC](https://img.shields.io/badge/JDBC-4479A1?style=flat&logoColor=white)](https://docs.oracle.com/javase/tutorial/jdbc/)
+[![MySQL](https://img.shields.io/badge/MySQL-4479A1?style=flat&logoColor=white&logo=mysql)](https://www.mysql.com/)
+
 A Java, multi-threaded ETL pipeline that emulates a real-time retail data stream, joins it against master data using the **Mesh-Join algorithm**, and loads the results into a MySQL star-schema data warehouse for analytical querying.
 
 ## How it works
