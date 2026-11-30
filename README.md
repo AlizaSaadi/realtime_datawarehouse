@@ -1,56 +1,83 @@
-Overview
-This project demanded the creation of a data warehouse through a real-time stream. To implement this functionality I first joined my Master Data in main to build an extensive queue that would be joined to my data from the stream. 
-The stream was implemented to load 5 rows at a time and add 5 chunks into a queue, with time gaps in between to ensure the emulation of a stream.This was the first thread. 
-In the second thread, a mesh join was implemented to merge stream data with master data. This data was stored in a hashmap which was then used to upload data into the warehouse in the third thread. 
-The third thread also calculated the necessary measures. After the data was sent to the warehouse, analytical queries were performed.
+# Real-Time Data Warehouse (Mesh-Join Pipeline)
 
-Mesh-Join Algorithm:
-Input:
-1. Primary Dataset (Chunk Dataset): Divided into smaller chunks.
-2. Reference Dataset (Circular Dataset): Stored as rotating segments in memory.
-3. Join Key: Key(s) used for joining records between datasets.
-Output:
-Joined and transformed data in a structured format.
-1. Initialize:
-- Divide the primary dataset into chunks.
-- Load reference dataset into a circular buffer.
-2. While there are chunks to process:
-a. Retrieve the next chunk.
-b. Retrieve the current segment of the reference dataset from the circular buffer.
-c. Perform join:
-- For each record in the chunk:
-- Match the join key with records in the current segment.
-- If a match is found, combine records and store the joined row.
-d. Transform:
-- Create composite keys for each joined row.
-- Store the transformed data in an output structure.
-e. Rotate the circular buffer:
-- Move the current segment to the end of the buffer.
-3. Output all transformed data
+A Java, multi-threaded ETL pipeline that emulates a real-time retail data stream, joins it against master data using the **Mesh-Join algorithm**, and loads the results into a MySQL star-schema data warehouse for analytical querying.
 
-Problems in Mesh-Join
-1. Some components of the data are stored in memory (circular buffers for
-example), and can consume considerable memory when processing big amounts
-of data.
-2. The join for two datasets is based on the matching keys between the two
-datasets. In the resulting tables, tab and new line characters from copying and
-pasting will not work, and keys that are not identical will not guide the joining of
-related data.
-3. Because there are many similar records, when the data increases, the algorithm
-takes much time to tally them. It becomes slow and becomes less sensible for
-very big data.
+## How it works
 
-What did I learn ?
-1. Tasks splitted in subparts (using threads for example) may be faster than if not
-split. It is thus crucial that performance be thought about right from the design
-phase until the end of the project.
-2. Throughout the development of a system like this, error messages and logs are
-more helpful. An effective log can facilitate early and easy identification of
-emerging issues in the application
+Three pipeline stages run concurrently as independent threads, connected by bounded blocking queues:
 
-File-Paths
-In Main1.java, add file paths to firstCsvFilePath,secondCsvFilePath,thirdCsvFilePath in the
-order “transaction.csv”,”customers.csv”,”products.csv”.
+1. **Producer** — streams a transactions CSV a few rows at a time (simulating a live feed) and groups them into fixed-size chunks.
+2. **Transformer** — runs the Mesh-Join: a circular buffer holds rotating segments of the pre-computed customer × product reference data, and each incoming chunk is joined against the current segment on matching keys.
+3. **Consumer** — loads the joined, transformed records into the dimensional warehouse schema (`Customers`, `Products`, `Suppliers`, `Stores`, `Time`, `Sales`) over JDBC, computing derived measures (e.g. sale amount) along the way.
 
-DB-Connection
-Enter your jdbcUrl,User and Password to establish successful connection with database
+```mermaid
+flowchart LR
+    subgraph Sources
+        T[transactions.csv]
+        C[customers.csv]
+        P[products.csv]
+    end
+
+    C --> X[Cross join:<br/>customers x products]
+    P --> X
+    X --> CB[(Circular buffer<br/>rotating segments)]
+
+    T -->|"stream 5 rows at a time"| PR["Producer thread<br/>chunks of 5 rows"]
+    PR --> CQ[Chunk Queue]
+
+    CQ --> MJ["Transformer thread<br/>Mesh-Join"]
+    CB <--> MJ
+    MJ --> TQ[Transformed Queue]
+
+    TQ --> CN["Consumer thread<br/>JDBC loader"]
+    CN --> DW[(MySQL Data Warehouse<br/>star schema)]
+    DW --> AQ[Analytical queries]
+```
+
+### Mesh-Join algorithm
+
+- **Input:** a chunked primary (streaming) dataset and a reference dataset held as rotating segments in a circular buffer, joined on a shared key.
+- **Process:** for each chunk, join it against the buffer's current segment, transform matches into composite-keyed rows, then rotate the buffer to the next segment.
+- **Output:** joined, transformed rows ready to load into the warehouse.
+
+**Known trade-offs** (observed while building this): the circular buffer and reference data live in memory, so memory use grows with reference dataset size; joins depend on exact key matches (no fuzzy matching, so stray whitespace/newlines from copy-pasted data can break a join); and matching cost grows with data volume, making the naive approach slower at larger scale.
+
+## Warehouse schema
+
+A MySQL star schema with one fact table and five dimensions:
+
+- **Fact:** `Sales` (order, product, customer, store, supplier, time, quantity, price, sale amount)
+- **Dimensions:** `Products`, `Customers`, `Stores`, `Suppliers`, `Time` (with day/month/quarter/year/season/weekday attributes)
+
+Schema DDL: [`SQL_scripts/warehouse_schema_implementation.sql`](SQL_scripts/warehouse_schema_implementation.sql)
+
+## Tech stack
+
+- Java (`java.util.concurrent` — `BlockingQueue`, `ConcurrentHashMap`, threads)
+- JDBC
+- MySQL
+
+## Project structure
+
+```
+.
+├── SQL_scripts/
+│   └── warehouse_schema_implementation.sql   # star-schema DDL
+└── meshjoin_code/
+    ├── Main1.java          # wires queues, reads CSVs, starts the three threads
+    ├── producer1.java      # streams the transactions CSV into chunks
+    ├── transformer.java    # Mesh-Join + transform
+    └── Consumer_Test.java  # loads joined data into the MySQL warehouse
+```
+
+## Setup & usage
+
+1. Run `SQL_scripts/warehouse_schema_implementation.sql` against a MySQL instance to create the `warehouse` database and schema.
+2. In `meshjoin_code/Main1.java`, set `firstCsvFilePath`, `secondCsvFilePath`, `thirdCsvFilePath` to your local paths for `transactions.csv`, `customers.csv`, and `products.csv` respectively.
+3. Compile and run `Main1`. At the prompt, enter your JDBC warehouse URL, username, and password.
+4. The producer, transformer, and consumer threads start automatically and stream data end-to-end into the warehouse.
+
+## Notes / learnings
+
+- Splitting the pipeline into concurrent stages (producer/transformer/consumer) improved throughput over a single-threaded pass, but required the design to account for performance from the start.
+- Logging at each stage made it significantly easier to catch issues early during development.
